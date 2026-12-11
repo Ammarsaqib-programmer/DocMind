@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DocMind</title>
+<style>
+:root{--bg:#fff;--side:#f2f2f0;--paper:#f7f7f5;--ink:#1f1f1d;--soft:#65655f;--line:#deded9;--accent:#25593f;--on:#fff;--mark:#d9b44a}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#1b1b1a;--side:#232322;--paper:#262625;--ink:#ececea;--soft:#a5a59f;--line:#3a3a37;--accent:#8fbfa4;--on:#14231b;--mark:#b89535}}
+*{box-sizing:border-box}
+body{margin:0;height:100vh;height:100dvh;display:grid;grid-template-columns:280px 1fr;background:var(--bg);color:var(--ink);font:15px/1.6 "Segoe UI",system-ui,sans-serif}
+aside{background:var(--side);border-right:1px solid var(--line);padding:24px 18px;overflow:auto}
+h1{margin:0 0 20px;font-size:24px}
+#drop{display:block;border:1px dashed var(--soft);border-radius:8px;padding:26px 12px;text-align:center;cursor:pointer}
+#drop.over,#drop:hover,#drop:focus-within{background:var(--bg);border-color:var(--accent)}
+#file{position:absolute;opacity:0;width:1px}
+#docs{list-style:none;padding:0}
+#docs li{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:8px;overflow-wrap:anywhere}
+#status{color:var(--soft);min-height:1.6em}
+main{display:flex;flex-direction:column;min-height:0;min-width:0}
+#log{flex:1;overflow:auto;padding:28px max(16px,calc(50% - 380px))}
+#empty{text-align:center;margin-top:18vh;color:var(--soft)}
+#empty h2{color:var(--ink);font-size:28px;margin:0}
+.me,.bot{padding:12px 16px;margin-bottom:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.me{background:var(--accent);color:var(--on);border-radius:8px;width:fit-content;max-width:80%;margin-left:auto}
+.bot{background:var(--paper);border:1px solid var(--line);border-radius:8px}
+.wait{color:var(--soft);animation:pulse 1s infinite alternate}
+@keyframes pulse{to{opacity:.4}}
+@media(prefers-reduced-motion:reduce){.wait{animation:none}}
+details{margin-top:8px;border-top:1px solid var(--line);padding-top:8px}
+summary{cursor:pointer;color:var(--accent);font-weight:600}
+blockquote{margin:6px 0 12px;font-size:13px;color:var(--soft);border-left:4px solid var(--mark);padding-left:10px}
+form{display:flex;gap:10px;padding:14px max(16px,calc(50% - 380px)) 20px}
+#q{flex:1;min-width:0;font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+button{font:inherit;font-weight:600;border:0;border-radius:8px;padding:0 22px;background:var(--accent);color:var(--on);cursor:pointer}
+button:disabled{opacity:.5}
+@media(max-width:700px){body{grid-template-columns:1fr;grid-template-rows:auto 1fr}aside{max-height:40vh;padding:14px}#drop{padding:12px}h1{margin-bottom:10px}}
+</style>
+</head>
+<body>
+<aside>
+  <h1>DocMind</h1>
+  <label id="drop">Drop a PDF here or click to choose<input type="file" id="file" accept=".pdf"></label>
+  <p id="status" role="status"></p>
+  <ul id="docs"></ul>
+</aside>
+<main>
+  <div id="log" aria-live="polite">
+    <div id="empty"><h2>Ask your document</h2><p>Add a PDF, then type a question. Every answer shows the pages it came from.</p></div>
+  </div>
+  <form id="qa">
+    <input id="q" placeholder="Type your question" aria-label="Question" autocomplete="off" required>
+    <button id="go">Ask</button>
+  </form>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, text = "", cls = "") => Object.assign(document.createElement(tag), {textContent: text, className: cls});
+
+async function send(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({error: res.status === 413 ? "PDF is larger than 20 MB." : "Server error."}));
+  if (!res.ok) throw new Error(data.error);
+  return data;
+}
+async function listDocs() {
+  const names = await send("/docs");
+  $("docs").replaceChildren(...names.map(n => el("li", n)));
+}
+async function upload(file) {
+  if (!file) return;
+  const body = new FormData();
+  body.append("pdf", file);
+  $("status").textContent = "Reading " + file.name + "…";
+  try {
+    $("status").textContent = (await send("/upload", {method: "POST", body})).message;
+    await listDocs();
+  } catch (err) { $("status").textContent = err.message; }
+  $("file").value = "";
+}
+$("file").onchange = e => upload(e.target.files[0]);
+for (const type of ["dragover", "dragleave", "drop"])
+  $("drop").addEventListener(type, e => {
+    e.preventDefault();
+    $("drop").classList.toggle("over", type === "dragover");
+    if (type === "drop") upload(e.dataTransfer.files[0]);
+  });
+
+$("qa").onsubmit = async e => {
+  e.preventDefault();
+  const question = $("q").value.trim();
+  if (!question || $("go").disabled) return;
+  $("empty")?.remove();
+  const reply = el("div", "Searching the document…", "bot wait");
+  $("log").append(el("div", question, "me"), reply);
+  $("q").value = "";
+  $("go").disabled = true;
+  reply.scrollIntoView();
+  try {
+    const d = await send("/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({question})});
+    reply.textContent = d.answer;
+    if (d.sources.length) {
+      const box = el("details");
+      box.append(el("summary", "Sources: " + [...new Set(d.sources.map(s => "p. " + s.page))].join(", ")));
+      for (const s of d.sources) box.append(el("div", `${s.source}, page ${s.page}`), el("blockquote", s.text));
+      reply.append(box);
+    }
+  } catch (err) { reply.textContent = err.message; }
+  reply.classList.remove("wait");
+  $("go").disabled = false;
+  reply.scrollIntoView();
+};
+listDocs();
+</script>
+</body>
+</html>
